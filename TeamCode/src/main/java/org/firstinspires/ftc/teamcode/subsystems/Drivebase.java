@@ -184,13 +184,13 @@ public class Drivebase extends Subsystem {
                 Math.abs(currentHeading-target.TurnDegrees) < toleranceAngle;
     }
 
-    private Pose2d getCurrentPose() {
+    public Pose2d getPose() {
         return new Pose2d(
                 new Vector2d(
                         odo.getPosX(DistanceUnit.CM),
                         odo.getPosY(DistanceUnit.CM)
                 ),
-                new Rotation2d(odo.getHeading(AngleUnit.DEGREES))
+                new Rotation2d(odo.getHeading(AngleUnit.RADIANS))
         );
     }
 

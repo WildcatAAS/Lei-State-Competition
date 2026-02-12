@@ -5,11 +5,8 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
-import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.teamcode.subsystems.Drivebase;
 
-import java.util.function.DoubleConsumer;
 import java.util.function.Supplier;
 
 public class PurePursuiter {
@@ -38,14 +35,14 @@ public class PurePursuiter {
     private Path followPath;
     private final ElapsedTime timer = new ElapsedTime();
 
-    private final Supplier< org.firstinspires.ftc.robotcore.external.navigation.Pose2D> currentPoseGetter;
+    private final Supplier<Pose2d> currentPoseGetter;
     private final Telemetry t;
     private final GoBildaPinpointDriver odo;
 
     private Drivebase drivebase;
 
 
-    public PurePursuiter(Supplier<org.firstinspires.ftc.robotcore.external.navigation.Pose2D> currentPoseSupplier, Drivebase driver, Telemetry t, GoBildaPinpointDriver odometry)
+    public PurePursuiter(Supplier<Pose2d> currentPoseSupplier, Drivebase driver, Telemetry t, GoBildaPinpointDriver odometry)
     {
         currentPoseGetter = currentPoseSupplier;
         odo = odometry;
@@ -56,9 +53,7 @@ public class PurePursuiter {
 
     public Pose2d getCurrentPose()
     {
-        org.firstinspires.ftc.robotcore.external.navigation.Pose2D oldPose = currentPoseGetter.get();
-        return new Pose2d(new Vector2d(oldPose.getX(DistanceUnit.CM), oldPose.getY(DistanceUnit.CM)),
-                new Rotation2d(oldPose.getHeading(AngleUnit.RADIANS)));
+        return currentPoseGetter.get();
     }
 
     public void drive(double forward, double strafe, double rotation)
@@ -85,8 +80,8 @@ public class PurePursuiter {
 
         // Calculate vector from robot to target
         Vector2d relativeTargetVector = new Vector2d(
-                targetPoint.x - botPose.getY(),
-                targetPoint.y - botPose.getX()
+                targetPoint.x - botPose.getX(),
+                targetPoint.y - botPose.getY()
 
         );
 
@@ -111,7 +106,8 @@ public class PurePursuiter {
         } else if (targetPoint.targetFollowRotation != null) {
             targetAngle = targetPoint.targetFollowRotation.getAngleRadians();
         } else if (relativeTargetVector.magnitude() > 5) {
-            targetAngle = relativeTargetVector.angle() - Math.PI / 2;
+            // Path/odometry frame uses +X forward, +Y left; atan2(y, x) is heading in that frame.
+            targetAngle = relativeTargetVector.angle();
             canFlip = true;
         } else {
             targetAngle = lastTargetAngle;
@@ -121,7 +117,7 @@ public class PurePursuiter {
 
         // Calculate rotation error
         double rotError = Rotation2d.getError(targetAngle, botPose.getHeading().getAngleRadians());
-        if (rotError > Math.PI && canFlip) {
+        if (canFlip && Math.abs(rotError) > Math.PI / 2) {
             rotError = Rotation2d.getError(targetAngle + Math.PI, botPose.getHeading().getAngleRadians());
         }
 
@@ -144,45 +140,44 @@ public class PurePursuiter {
         }
 
         // Drive!
-        drive(movementSpeed.y, movementSpeed.x, rotSpeed);
+        // drivebase uses (forward, right), while pose/vector Y is left-positive.
+        drive(movementSpeed.x, -movementSpeed.y, rotSpeed);
     }
 
     /**
      * Find intersection of lookahead circle with path segment (PURE PURSUIT CORE!)
      */
     private static Waypoint intersection(Pose2d botPose, Waypoint[] lineSegment, double radius) {
-        double x1, y1, x2, y2;
+        Vector2d start = lineSegment[0];
+        Vector2d end = lineSegment[1];
 
-        double m = (lineSegment[0].y - lineSegment[1].y) / (lineSegment[0].x - lineSegment[1].x);
-        double b = lineSegment[0].y - m * lineSegment[0].x;
+        double dx = end.x - start.x;
+        double dy = end.y - start.y;
 
-        double h = botPose.getX();
-        double k = botPose.getY();
+        double fx = start.x - botPose.getX();
+        double fy = start.y - botPose.getY();
 
-        double commonTerm;
-
-        if (Double.isFinite(m)) {
-            commonTerm = Math.sqrt(
-                    Math.pow(m, 2) * (Math.pow(radius, 2) - Math.pow(h, 2)) +
-                            (2 * m * h) * (k - b) +
-                            2 * b * k +
-                            Math.pow(radius, 2) -
-                            Math.pow(b, 2) -
-                            Math.pow(k, 2)
-            );
-
-            x1 = (m * (k - b) + h + commonTerm) / (Math.pow(m, 2) + 1);
-            x2 = (m * (k - b) + h - commonTerm) / (Math.pow(m, 2) + 1);
-
-            y1 = m * x1 + b;
-            y2 = m * x2 + b;
-        } else {
-            x1 = lineSegment[0].x;
-            commonTerm = Math.sqrt(Math.pow(radius, 2) - Math.pow((x1 - h), 2));
-            y1 = botPose.getY() + commonTerm;
-            x2 = x1;
-            y2 = botPose.getY() - commonTerm;
+        double a = dx * dx + dy * dy;
+        if (a < 1e-9) {
+            return null;
         }
+
+        double b = 2 * (fx * dx + fy * dy);
+        double c = fx * fx + fy * fy - radius * radius;
+
+        double discriminant = b * b - 4 * a * c;
+        if (discriminant < 0) {
+            return null;
+        }
+
+        double sqrtDiscriminant = Math.sqrt(discriminant);
+        double t1 = (-b + sqrtDiscriminant) / (2 * a);
+        double t2 = (-b - sqrtDiscriminant) / (2 * a);
+
+        double x1 = start.x + t1 * dx;
+        double y1 = start.y + t1 * dy;
+        double x2 = start.x + t2 * dx;
+        double y2 = start.y + t2 * dy;
 
         Waypoint point0 = new Waypoint(x1, y1, 0,
                 lineSegment[1].targetFollowRotation,
@@ -193,26 +188,17 @@ public class PurePursuiter {
                 lineSegment[1].targetEndRotation,
                 lineSegment[1].maxVelocity);
 
-        Pair<Waypoint, Double> intersection0 = new Pair<>(
-                point0, getTValue(lineSegment[0], lineSegment[1], point0));
-        Pair<Waypoint, Double> intersection1 = new Pair<>(
-                point1, getTValue(lineSegment[0], lineSegment[1], point1));
+        Pair<Waypoint, Double> intersection0 = new Pair<>(point0, t1);
+        Pair<Waypoint, Double> intersection1 = new Pair<>(point1, t2);
 
         Pair<Waypoint, Double> bestIntersection =
                 intersection0.second > intersection1.second ? intersection0 : intersection1;
 
-        if (bestIntersection.second > 1) {
+        if (bestIntersection.second < 0 || bestIntersection.second > 1) {
             return null;
         }
 
         return bestIntersection.first;
-    }
-
-    private static double getTValue(Vector2d point1, Vector2d point2, Vector2d interpolationPoint) {
-        if (Math.abs(point1.x - point2.x) < 0.001) {
-            return (interpolationPoint.y - point1.y) / (point2.y - point1.y);
-        }
-        return (interpolationPoint.x - point1.x) / (point2.x - point1.x);
     }
 
     /**
@@ -265,10 +251,17 @@ public class PurePursuiter {
 
         Pose2d botPose = getCurrentPose();
         double currentTimestamp = timer.milliseconds();
+        double dt = currentTimestamp - lastTimestamp;
+
+        if (dt <= 1e-6) {
+            lastTimestamp = currentTimestamp;
+            lastPose = botPose;
+            return false;
+        }
 
         double speed = botPose.getPosition().distanceTo(lastPose.getPosition())
                 /
-                (currentTimestamp - lastTimestamp) * 1000;
+                dt * 1000;
 
         lastTimestamp = currentTimestamp;
 
